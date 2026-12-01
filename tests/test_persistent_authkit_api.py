@@ -69,3 +69,43 @@ def test_personal_api_token_scope_and_revocation(tmp_path):
     grant(store, admin, user, [])
     assert not store.verify_token(token, 'api:read')
     assert store.session(session, auth_source='authkit') is None
+
+
+def test_personal_api_permission_implies_docs_only():
+    grants = {'api:tokens:manage'}
+    assert security.native_panel_granted(grants, 'api:docs')
+    assert security.native_panel_granted(grants, 'api:tokens:manage')
+    for panel in ('system:read', 'activity:read', 'operators:manage',
+                  'connect:read', 'tokens:manage', 'users:manage', 'mcp:use'):
+        assert not security.native_panel_granted(grants, panel)
+    assert security.native_panel_granted({'api:docs'}, 'api:docs')
+    assert not security.native_panel_granted({'api:docs'}, 'api:tokens:manage')
+    assert not security.native_panel_granted(set(), 'api:docs')
+
+
+def test_native_integration_picker_preserves_distinct_form_grants():
+    from pathlib import Path
+    from jinja2 import Environment, FileSystemLoader
+    from server.permission_catalog import PERMISSION_CATEGORIES, ADMIN_ONLY
+
+    # Render just the macro declarations; no real account or reporting data.
+    source = (Path(__file__).resolve().parents[1] / 'templates' / 'users.html').read_text()
+    macros = source[source.index('{% macro permission_help'):source.index('{% macro field_picker')]
+    env = Environment(autoescape=True)
+    module = env.from_string(macros).make_module({
+        'permission_categories': PERMISSION_CATEGORIES,
+        'admin_only_caps': ADMIN_ONLY,
+        'native_panels': security.NATIVE_PANEL_GRANTS,
+    })
+    selected = {'api:tokens:manage', 'api:docs'}
+    html = module.grant_picker({'mcp:use'}, selected)
+    integration = html[html.index('access-category--integrations'):html.index('access-category--administration')]
+    assert 'name="grants" value="mcp:use"' in integration
+    assert 'name="panels" value="api:tokens:manage" checked' in integration
+    assert 'name="panels" value="api:docs" checked' in integration
+    assert 'name="panels" value="connect:read"' in integration
+    assert 'value="system:read"' not in integration
+    assert 'name="panels"' not in module.grant_picker({'mcp:use'})
+    admin = module.panel_picker(['system:read', 'activity:read', 'operators:manage'], {'system:read'})
+    assert 'name="panels" value="system:read" checked' in admin
+    assert 'api:tokens:manage' not in admin and 'api:docs' not in admin
