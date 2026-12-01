@@ -40,7 +40,7 @@ from .workos_standalone import WorkOSBridgeConfig, WorkOSBridgeError, PENDING_CO
 from .authkit_login import AuthKitConfig, AuthKitError, FLOW_COOKIE
 from .security import SESSION_SECONDS, CAPABILITIES, ROLE_GRANTS, permissions, has_capability, is_rate_limited, record_failure
 from .auth_store import create_auth_store
-from .security import NATIVE_PANEL_GRANTS
+from .security import NATIVE_PANEL_GRANTS, AUTHKIT_SESSION_SECONDS
 
 # Default remains SQLite. A synthetic loopback PG18 test requires deliberate
 # staging-only flags; invalid settings refuse startup with no fallback.
@@ -230,6 +230,11 @@ def require_panel(session: dict, panel: str):
 def panel_context(session: dict) -> dict:
     return {key:panel_allowed(session,key) for key in NATIVE_PANEL_GRANTS}
 
+def personal_api_allowed(session: dict) -> bool:
+    return bool(authkit_login.multi_user and panel_allowed(session, 'api:tokens:manage')
+                and (has_capability(session, 'calls:read') or has_capability(session, 'metrics:read')))
+
+templates.env.globals['personal_api_allowed'] = personal_api_allowed
 templates.env.globals['panel_allowed'] = panel_allowed
 templates.env.globals['has_capability'] = has_capability
 
@@ -420,7 +425,7 @@ async def authkit_callback(request: Request):
     else:
         audit_auth_event(uid, 'AuthKit sign-in successful', 200)
         response = RedirectResponse('/dashboard', status_code=303)
-        response.set_cookie(COOKIE_NAME, raw, max_age=SESSION_SECONDS, httponly=True,
+        response.set_cookie(COOKIE_NAME, raw, max_age=AUTHKIT_SESSION_SECONDS, httponly=True,
                             secure=True, samesite='lax', path='/')
     response.delete_cookie(FLOW_COOKIE, path='/', secure=True, httponly=True, samesite='lax')
     response.delete_cookie('panadan_session', path='/', secure=True, httponly=True, samesite='lax')
@@ -638,38 +643,60 @@ def assign_operator(request: Request, name: str = Form(...),
     return RedirectResponse('/dashboard/operators',status_code=303)
 
 
+def token_context(session, new_token=None):
+    administrator = has_capability(session, 'users:manage')
+    if not administrator and not personal_api_allowed(session):
+        raise HTTPException(403, 'Personal API token permission required')
+    return {'session':session, 'csrf':session['csrf'],
+            'tokens':store.list_tokens() if administrator else store.list_personal_api_tokens(session['user_id']),
+            'users':store.list_users() if administrator else [],
+            'new_token':new_token, 'oauth_mode':oauth_config.mode,
+            'token_admin':administrator}
+
+
 @app.get('/dashboard/tokens', response_class=HTMLResponse, include_in_schema=False)
 def token_page(request: Request):
     session = logged_in(request)
     if not session: return RedirectResponse('/login', status_code=303)
-    admin_only(session)
-    return templates.TemplateResponse(request, 'tokens.html', {
-        'session':session, 'csrf':session['csrf'], 'tokens':store.list_tokens(), 'users':store.list_users(), 'new_token':None, 'oauth_mode': oauth_config.mode})
+    return templates.TemplateResponse(request, 'tokens.html', token_context(session),
+                                      headers={'Cache-Control':'no-store'})
 
 
 @app.post('/dashboard/tokens', response_class=HTMLResponse, include_in_schema=False)
 def create_token(request: Request, name: str = Form(...), scope: str = Form(...),
-                 days: int = Form(30), owner_id: int = Form(0), csrf: str = Form(...),
+                 days: int = Form(90), owner_id: int = Form(0), csrf: str = Form(...),
                  session: dict = Depends(current_session)):
     csrf_check(request, csrf, session)
-    admin_only(session)
+    administrator = has_capability(session, 'users:manage')
+    if not administrator:
+        if not personal_api_allowed(session) or owner_id not in (0, session['user_id']):
+            raise HTTPException(403, 'Personal API token permission required')
+        if scope not in ('api:read', 'api:sensitive'):
+            raise HTTPException(403, 'Only personal REST tokens are allowed')
     if not name.strip() or len(name) > 80: raise HTTPException(400, 'Invalid token name')
     if oauth_config.mode == 'oauth' and scope == 'mcp:read':
         raise HTTPException(400, 'Manual MCP tokens are disabled in OAuth mode')
-    try: _, token = store.create_token(name.strip(), scope, days, owner_id or session['user_id'])
+    try:
+        if administrator:
+            _, token = store.create_token(name.strip(), scope, days, owner_id or session['user_id'])
+        else:
+            _, token = store.create_token(name.strip(), scope, days, session['user_id'], self_service=True)
     except ValueError: raise HTTPException(400, 'Invalid token options')
-    response = templates.TemplateResponse(request, 'tokens.html', {
-        'session':session, 'csrf':session['csrf'], 'tokens':store.list_tokens(), 'users':store.list_users(), 'new_token':token, 'oauth_mode': oauth_config.mode},
-        headers={'Cache-Control':'no-store'})
-    return response
+    return templates.TemplateResponse(request, 'tokens.html', token_context(session, token),
+                                      headers={'Cache-Control':'no-store'})
 
 
 @app.post('/dashboard/tokens/{tid}/revoke', include_in_schema=False)
 def revoke_token(request: Request, tid: int, csrf: str = Form(...),
                  session: dict = Depends(current_session)):
     csrf_check(request, csrf, session)
-    admin_only(session)
-    store.revoke(tid)
+    if has_capability(session, 'users:manage'):
+        store.revoke(tid)
+    else:
+        if not personal_api_allowed(session):
+            raise HTTPException(403, 'Personal API token permission required')
+        if not store.revoke_personal_api_token(session['user_id'], tid):
+            raise HTTPException(404, 'Token not found')
     return RedirectResponse('/dashboard/tokens', status_code=303)
 
 
