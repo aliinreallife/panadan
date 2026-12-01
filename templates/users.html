@@ -30,7 +30,16 @@
 'create_date':'زمان ثبت رکورد در سامانه مبدأ، نه لزوماً زمان تماس.'
 } %}
 {% macro permission_help(description) %}<span class="permission-help" tabindex="0" aria-label="{{description}}"><span aria-hidden="true">؟</span><span class="permission-tooltip" role="tooltip">{{description}}</span></span>{% endmacro %}
-{% macro grant_picker(caps) %}
+{% macro panel_picker(ids, selected) %}
+  {% for id in ids %}
+    {% set item = native_panels[id] %}
+    <div class="permission-option-wrap"><label class="access-permission-row">
+      <input type="checkbox" name="panels" value="{{id}}" {% if id in selected %}checked{% endif %}>
+      <span class="access-permission-copy"><strong>{{item[0]}}</strong></span>
+    </label>{{permission_help(item[1])}}</div>
+  {% endfor %}
+{% endmacro %}
+{% macro grant_picker(caps, native_selected=none) %}
   <div class="access-category-grid">
     {% for category in permission_categories %}
     <fieldset class="access-category access-category--{{category.id}}">
@@ -46,6 +55,10 @@
           <span class="access-permission-copy"><strong>{{item.label}}</strong></span>
         </label>{{permission_help(item.description)}}</div>
         {% endfor %}
+        {% if category.id == 'integrations' and native_selected is not none %}
+          {{panel_picker(['api:tokens:manage','api:docs','connect:read'], native_selected)}}
+          <p class="access-category-help">با مجوز ساخت توکن شخصی، مستندات API نیز خودکار در دسترس است. برای دسترسی صرفاً به مستندات، گزینهٔ مستندات API را انتخاب کنید.</p>
+        {% endif %}
       </div>
     </fieldset>
     {% endfor %}
@@ -162,19 +175,17 @@
             <label>الگوی دسترسی<select data-group-select><option value="custom" selected>سفارشی — انتخاب دستی</option>{% for group in permission_groups %}<option value="{{group.id}}">{{group.label}}</option>{% endfor %}</select></label>
             <label class="user-edit-active"><input type="checkbox" name="is_active" value="true" {% if user.is_active %}checked{% endif %}> اجازه ورود به حساب</label>
             <p class="muted">ایمیل تأییدشده: <bdi dir="ltr">{{native_accounts[user.id].email}}</bdi></p>{% if native_accounts[user.id].requested_at %}<div class="native-request-note"><strong>درخواست دسترسی ثبت شده است</strong><p>{{native_accounts[user.id].request_note or "بدون توضیح"}}</p></div>{% endif %}
-            <fieldset class="access-editor-grants"><legend>۱. دسترسی به داده‌ها و MCP</legend>
+            <fieldset class="access-editor-grants"><legend>۱. دسترسی به داده‌ها و یکپارچه‌سازی</legend>
               <span data-grant-count class="access-grant-count"></span>
-              {{grant_picker(user_caps[user.id])}}
+              {{grant_picker(user_caps[user.id], native_accounts[user.id].panel_grants)}}
               {{field_picker(user_fields[user.id])}}
               <fieldset class="access-editor-grants"><legend>دسترسی به متن اصلی مکالمه</legend>
                 <label class="access-permission-row"><input type="checkbox" name="raw_transcript" value="true" {% if native_accounts[user.id].raw_transcript %}checked{% endif %}><span class="access-permission-copy"><strong>متن خام مکالمه (بدون حذف اطلاعات)</strong><small>شامل متن اصلی مبدأ و احتمالاً اطلاعات شخصی مشتری است. نیازمند گزارش تماس‌ها و شناسه تماس. مجوز نسخه پانادان مستقل است؛ اتصال AI به تأیید جداگانه کاربر نیاز دارد.</small></span></label>
               </fieldset>
               <p class="access-risk-note" data-risk-note hidden>دسترسی محرمانه را فقط در صورت نیاز کاری فعال کنید.</p>
             </fieldset>
-            <fieldset class="access-editor-grants"><legend>۲. دسترسی به بخش‌های مدیریتی</legend><p class="access-category-help">این مجوزها مستقل از دسترسی داده هستند. مدیریت کاربران، توکن‌ها و هویت OAuth فقط در اختیار مدیر اصلی است.</p>
-              <div class="access-field-grid">{% for id, item in native_panels.items() %}
-                <div class="permission-option-wrap"><label class="access-permission-row"><input type="checkbox" name="panels" value="{{id}}" {% if id in native_accounts[user.id].panel_grants %}checked{% endif %}><span class="access-permission-copy"><strong>{{item[0]}}</strong></span></label>{{permission_help(item[1])}}</div>
-              {% endfor %}</div>
+            <fieldset class="access-editor-grants"><legend>۲. دسترسی به بخش‌های مدیریتی</legend><p class="access-category-help">این مجوزها مستقل از دسترسی داده هستند. مدیریت کاربران، توکن‌های همه کاربران و هویت OAuth فقط در اختیار مدیر اصلی است.</p>
+              <div class="access-field-grid">{{panel_picker(['system:read','activity:read','operators:manage'], native_accounts[user.id].panel_grants)}}</div>
             </fieldset>
             <div class="user-edit-footer"><p class="description">پس از ذخیره، کاربر دوباره وارد می‌شود و اتصال‌های قبلی به تأیید مجدد نیاز دارند.</p><button class="primary" type="submit">ذخیره دسترسی‌ها</button></div>
           </form>

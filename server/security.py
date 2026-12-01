@@ -5,6 +5,7 @@ SQLite is for Panadan identities only. Never use it to store customer reporting 
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -14,6 +15,12 @@ from pathlib import Path
 from .field_permissions import capability_fields, effective_fields, validate_fields
 
 SESSION_SECONDS = 8 * 3600
+# Native browser sessions are independent of short-lived MCP access tokens.
+# Existing local sessions retain their original fixed eight-hour policy.
+AUTHKIT_SESSION_SECONDS = int(os.getenv('PANADAN_AUTHKIT_SESSION_SECONDS', str(90 * 86400)))
+AUTHKIT_IDLE_SECONDS = int(os.getenv('PANADAN_AUTHKIT_IDLE_SECONDS', str(30 * 86400)))
+if not 60 <= AUTHKIT_IDLE_SECONDS <= AUTHKIT_SESSION_SECONDS <= 90 * 86400:
+    raise ValueError('Invalid native session lifetime or inactivity timeout')
 LOGIN_THROTTLE_WINDOW = 600  # rolling 10-minute observation window
 LOGIN_THROTTLE_THRESHOLD = 6
 LOGIN_THROTTLE_MAX_DELAY = 60  # bounded backoff to limit account-lockout DoS
@@ -26,14 +33,20 @@ ROLE_GRANTS = {
     'metrics': ('metrics:read',),
 }
 
-# Independently delegated browser administration; not REST/MCP data grants.
+# Independently delegated browser features; not REST/MCP data grants.
 NATIVE_PANEL_GRANTS = {
     'system:read': ('وضعیت سیستم', 'مشاهده سلامت سامانه و وضعیت همگام‌سازی، بدون تغییر زیرساخت.'),
     'activity:read': ('فعالیت کاربران', 'مشاهده فراداده فعالیت و رویدادهای همه کاربران؛ بدون متن مکالمه یا توکن.'),
     'operators:manage': ('مدیریت کارشناسان', 'تغییر مقصد و تیم کارشناسان؛ نیازمند مجوز گزارش و ستون کارشناس.'),
+    'api:tokens:manage': ('ساخت و مدیریت توکن‌های شخصی API', 'ساخت و لغو توکن REST فقط برای حساب خود و در محدوده مجوزهای داده؛ مستندات API نیز خودکار در دسترس است.'),
     'api:docs': ('مستندات API', 'مشاهده مستندات فنی API؛ به خودی خود مجوز داده نیست.'),
     'connect:read': ('راهنمای اتصال', 'مشاهده راهنمای اتصال دستیارها؛ بدون اعطای مجوز MCP یا داده.'),
 }
+def native_panel_granted(grants, panel: str) -> bool:
+    """Personal REST credential management implies docs, never data or admin authority."""
+    return panel in grants or (panel == 'api:docs' and 'api:tokens:manage' in grants)
+
+
 MCP_PREREQUISITES = frozenset(('calls:read', 'metrics:read'))
 
 
@@ -133,6 +146,7 @@ class Store:
                 );
             ''')
             for table, col, definition in [
+                ('authkit_sessions', 'last_seen_at', 'INTEGER'),
                 ('users', 'role', "TEXT NOT NULL DEFAULT 'admin'"),
                 ('users', 'grants', 'TEXT'),
                 ('users', 'field_grants', 'TEXT'),
@@ -327,20 +341,35 @@ class Store:
             if auth_source not in ('local', 'authkit'):
                 raise ValueError('Unknown session authentication source')
             table = 'authkit_sessions' if auth_source == 'authkit' else 'sessions'
-            c.execute(f'INSERT INTO {table}(token_hash,user_id,csrf,expires_at) VALUES(?,?,?,?)',
-                      (digest(raw), uid, csrf, int(time.time()) + SESSION_SECONDS))
+            now = int(time.time())
+            if auth_source == 'authkit':
+                c.execute('DELETE FROM authkit_sessions WHERE expires_at<=? OR (last_seen_at IS NOT NULL AND last_seen_at<=?)',
+                          (now, now - AUTHKIT_IDLE_SECONDS))
+                c.execute('INSERT INTO authkit_sessions(token_hash,user_id,csrf,expires_at,last_seen_at) VALUES(?,?,?,?,?)',
+                          (digest(raw), uid, csrf, now + AUTHKIT_SESSION_SECONDS, now))
+            else:
+                c.execute('INSERT INTO sessions(token_hash,user_id,csrf,expires_at) VALUES(?,?,?,?)',
+                          (digest(raw), uid, csrf, now + SESSION_SECONDS))
         return raw, csrf
 
     def session(self, raw: str | None, *, auth_source: str = 'local'):
-        if not raw: return None
+        if not raw or len(raw)>256: return None
         if auth_source not in ('local', 'authkit'):
             return None
         table = 'authkit_sessions' if auth_source == 'authkit' else 'sessions'
+        now, hashed = int(time.time()), digest(raw)
         with self.db() as c:
+            idle_clause = (' AND (s.last_seen_at IS NULL OR s.last_seen_at>?)'
+                           if auth_source == 'authkit' else '')
+            args = (hashed, now, now - AUTHKIT_IDLE_SECONDS) if auth_source == 'authkit' else (hashed, now)
             row = c.execute(f'''SELECT s.user_id,s.csrf,u.username,u.role,u.grants,u.field_grants
                                FROM {table} s JOIN users u ON u.id=s.user_id
-                               WHERE s.token_hash=? AND s.expires_at>? AND u.is_active=1''',
-                            (digest(raw), int(time.time()))).fetchone()
+                               WHERE s.token_hash=? AND s.expires_at>? AND u.is_active=1{idle_clause}''',
+                            args).fetchone()
+            if row and auth_source == 'authkit':
+                # Throttle writes; never extend the absolute expiry or revive a revoked row.
+                c.execute('UPDATE authkit_sessions SET last_seen_at=? WHERE token_hash=? AND expires_at>? AND (last_seen_at IS NULL OR (last_seen_at>? AND last_seen_at<=?))',
+                          (now, hashed, now, now - AUTHKIT_IDLE_SECONDS, now - 60))
         return dict(row) if row else None
 
     def logout(self, raw: str | None):
@@ -1087,12 +1116,24 @@ class Store:
                 (max(1,min(int(limit),500)),)
             )]
 
-    def create_token(self, name: str, scope: str, days: int = 30, owner_id: int | None = None) -> tuple[int, str]:
+    def create_token(self, name: str, scope: str, days: int = 30, owner_id: int | None = None, *, self_service: bool = False) -> tuple[int, str]:
         if scope not in ('api:read', 'api:sensitive', 'mcp:read') or not 1 <= days <= 365:
             raise ValueError('Invalid token scope or expiration')
         raw = 'panadan_' + secrets.token_urlsafe(36)
         now = int(time.time())
         with self.db() as c:
+            if self_service:
+                # Serialize issuance with permission edits; do not accept a missing owner.
+                c.execute('BEGIN IMMEDIATE')
+                account = c.execute('SELECT panel_grants FROM authkit_accounts WHERE user_id=?', (owner_id,)).fetchone()
+                if scope not in ('api:read', 'api:sensitive') or not account:
+                    raise ValueError('Personal REST token permission required')
+                try:
+                    granted = json.loads(account['panel_grants'])
+                except (TypeError, ValueError):
+                    raise ValueError('Personal REST token permission required') from None
+                if not isinstance(granted, list) or 'api:tokens:manage' not in granted:
+                    raise ValueError('Personal REST token permission required')
             if owner_id is None:
                 admin = c.execute('SELECT id FROM users WHERE role=? AND is_active=1 ORDER BY id LIMIT 1', ('admin',)).fetchone()
                 owner_id = admin['id'] if admin else None
@@ -1159,6 +1200,19 @@ class Store:
                                                   u.username owner
                                                   FROM access_tokens t LEFT JOIN users u ON u.id=t.owner_id
                                                   ORDER BY t.id DESC''')]
+
+    def list_personal_api_tokens(self, uid: int):
+        with self.db() as c:
+            return [dict(r) for r in c.execute(
+                """SELECT t.id,t.name,t.scope,t.created_at,t.expires_at,t.last_used,u.username owner
+                   FROM access_tokens t JOIN users u ON u.id=t.owner_id
+                   WHERE t.owner_id=? AND t.scope IN ('api:read','api:sensitive') ORDER BY t.id DESC""",
+                (uid,))]
+
+    def revoke_personal_api_token(self, uid: int, tid: int) -> bool:
+        with self.db() as c:
+            return c.execute("DELETE FROM access_tokens WHERE id=? AND owner_id=? AND scope IN ('api:read','api:sensitive')",
+                             (tid, uid)).rowcount == 1
 
     def revoke(self, tid: int):
         with self.db() as c: c.execute('DELETE FROM access_tokens WHERE id=?', (tid,))
