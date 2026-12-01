@@ -40,7 +40,7 @@ from .workos_standalone import WorkOSBridgeConfig, WorkOSBridgeError, PENDING_CO
 from .authkit_login import AuthKitConfig, AuthKitError, FLOW_COOKIE
 from .security import SESSION_SECONDS, CAPABILITIES, ROLE_GRANTS, permissions, has_capability, is_rate_limited, record_failure
 from .auth_store import create_auth_store
-from .security import NATIVE_PANEL_GRANTS, AUTHKIT_SESSION_SECONDS
+from .security import NATIVE_PANEL_GRANTS, AUTHKIT_SESSION_SECONDS, native_panel_granted
 
 # Default remains SQLite. A synthetic loopback PG18 test requires deliberate
 # staging-only flags; invalid settings refuse startup with no fallback.
@@ -221,7 +221,7 @@ def admin_only(session: dict):
 
 def panel_allowed(session: dict, panel: str) -> bool:
     return has_capability(session, 'users:manage') or (
-        authkit_login.multi_user and panel in session.get('panel_grants', ()))
+        authkit_login.multi_user and native_panel_granted(session.get('panel_grants', ()), panel))
 
 def require_panel(session: dict, panel: str):
     if not panel_allowed(session, panel):
