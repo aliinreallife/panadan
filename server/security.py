@@ -33,15 +33,20 @@ ROLE_GRANTS = {
     'metrics': ('metrics:read',),
 }
 
-# Independently delegated browser administration; not REST/MCP data grants.
+# Independently delegated browser features; not REST/MCP data grants.
 NATIVE_PANEL_GRANTS = {
     'system:read': ('وضعیت سیستم', 'مشاهده سلامت سامانه و وضعیت همگام‌سازی، بدون تغییر زیرساخت.'),
     'activity:read': ('فعالیت کاربران', 'مشاهده فراداده فعالیت و رویدادهای همه کاربران؛ بدون متن مکالمه یا توکن.'),
     'operators:manage': ('مدیریت کارشناسان', 'تغییر مقصد و تیم کارشناسان؛ نیازمند مجوز گزارش و ستون کارشناس.'),
-    'api:tokens:manage': ('توکن‌های شخصی API', 'ساخت و لغو توکن REST فقط برای حساب خود و در محدوده مجوزهای داده؛ بدون دسترسی مدیریتی.'),
+    'api:tokens:manage': ('ساخت و مدیریت توکن‌های شخصی API', 'ساخت و لغو توکن REST فقط برای حساب خود و در محدوده مجوزهای داده؛ مستندات API نیز خودکار در دسترس است.'),
     'api:docs': ('مستندات API', 'مشاهده مستندات فنی API؛ به خودی خود مجوز داده نیست.'),
     'connect:read': ('راهنمای اتصال', 'مشاهده راهنمای اتصال دستیارها؛ بدون اعطای مجوز MCP یا داده.'),
 }
+def native_panel_granted(grants, panel: str) -> bool:
+    """Personal REST credential management implies docs, never data or admin authority."""
+    return panel in grants or (panel == 'api:docs' and 'api:tokens:manage' in grants)
+
+
 MCP_PREREQUISITES = frozenset(('calls:read', 'metrics:read'))
 
 
