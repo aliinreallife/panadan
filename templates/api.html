@@ -27,7 +27,7 @@
 
 <section class="api-intro-grid">
 <article class="api-step"><span class="api-step-number">۱</span><h2>دریافت توکن</h2>
-<p>در <a href="/dashboard/tokens">توکن‌های دسترسی</a>، نوع <code>api:read</code> را انتخاب کنید. برای جزئیات حساس، مجوز و توکن جداگانه لازم است.</p></article>
+<p>{% if personal_api_allowed(session) or has_capability(session,'users:manage') %}در <a href="/dashboard/tokens">توکن‌های دسترسی</a>، نوع <code>api:read</code> را انتخاب کنید.{% else %}برای دریافت توکن از مدیر سامانه مجوز درخواست کنید.{% endif %} برای جزئیات حساس، مجوز و توکن جداگانه لازم است.</p></article>
 <article class="api-step"><span class="api-step-number">۲</span><h2>ارسال درخواست</h2>
 <p>در هدر درخواست، <code>Authorization: Bearer</code> را همراه توکن اختصاصی خود ارسال کنید.</p></article>
 <article class="api-step"><span class="api-step-number">۳</span><h2>دریافت JSON</h2>
@@ -65,7 +65,7 @@
 <div class="api-help-links"><a class="help-link" href="/docs"><strong>Swagger UI</strong><span>مشاهده ساختار درخواست‌ها، پارامترها و مدل پاسخ</span></a>
 <a class="help-link" href="/openapi.json"><strong>OpenAPI JSON</strong><span>مناسب تولید کلاینت و مستندسازی داخلی</span></a>
 <a class="help-link" href="/dashboard/connect"><strong>اتصال MCP</strong><span>راهنمای ابزارهای هوش مصنوعی و محدودیت اتصال ChatGPT</span></a></div>
-<p class="source-note">صفحات مستندات و مدیریت توکن فقط برای مدیران مجاز نمایش داده می‌شوند. برای دسترسی از اینترنت، HTTPS و احراز هویت مناسب باید جداگانه راه‌اندازی شود.</p></section>
+<p class="source-note">دسترسی به مستندات و ساخت توکن شخصی طبق مجوزهای حساب شما کنترل می‌شود. برای دسترسی از اینترنت، HTTPS و احراز هویت مناسب باید جداگانه راه‌اندازی شود.</p></section>
 </main></div>
 <script>
 document.querySelectorAll('[data-copy-id]').forEach(button => button.addEventListener('click', async () => {
