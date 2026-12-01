@@ -37,11 +37,14 @@ if(tabList){
   window.addEventListener('hashchange',()=>activate(location.hash.slice(1)));
  }
 }
-for(const button of document.querySelectorAll('[data-guide-copy]')){
+for(const button of document.querySelectorAll('[data-guide-copy], [data-guide-copy-id]')){
  button.addEventListener('click',async()=>{
   const status=button.closest('.panel')?.querySelector('.guide-copy-status');
   try{
-   await navigator.clipboard.writeText(button.dataset.guideCopy);
+   const source=button.dataset.guideCopyId?document.getElementById(button.dataset.guideCopyId):null;
+   const value=source?source.textContent.trim():button.dataset.guideCopy;
+   if(!value)throw new Error('Missing copy source');
+   await navigator.clipboard.writeText(value);
    if(status)status.textContent='کپی شد.';
    const original=button.dataset.originalLabel||button.textContent;
    button.dataset.originalLabel=original;
